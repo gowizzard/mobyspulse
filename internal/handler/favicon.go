@@ -2,24 +2,14 @@
 package handler
 
 import (
-	"github.com/gowizzard/mobyspulse/files"
-	"github.com/gowizzard/mobyspulse/internal/write"
 	"net/http"
+
+	"github.com/gowizzard/mobyspulse/files"
 )
 
 // Favicon is to return the favicon.ico file.
-func Favicon(w http.ResponseWriter, _ *http.Request) {
-
+func Favicon(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/x-icon")
-
-	file, err := files.Assets.ReadFile("assets/favicon.ico")
-	if err != nil {
-		write.Logger.Error("Read the favicon.ico file.", "err", err)
-	}
-
-	_, err = w.Write(file)
-	if err != nil {
-		write.Logger.Error("Write the favicon.ico file.", "err", err)
-	}
-
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	http.ServeFileFS(w, r, files.Assets, "assets/favicon.ico")
 }

@@ -1,8 +1,14 @@
 # First we ignore all folders & files
 # After that we ignore the file types & more
+.git/
 .github/
 
 .gitignore
+.dockerignore
+Dockerfile
+compose.yaml
+Makefile
 
 *.md
+*.out
 **/*_test.go

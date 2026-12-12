@@ -3,10 +3,17 @@ services:
     mobyspulse:
         container_name: mobyspulse
         environment:
-            - BASIC_AUTH_USERNAME=moby
-            - BASIC_AUTH_PASSWORD=pulse
+            BASIC_AUTH_USERNAME: "moby"
+            BASIC_AUTH_PASSWORD: "pulse"
         volumes:
-            - /var/run/docker.sock:/var/run/docker.sock
+            - /var/run/docker.sock:/var/run/docker.sock:ro
+        group_add:
+            - "${DOCKER_GID:-0}"
+        read_only: true
+        cap_drop:
+            - ALL
+        security_opt:
+            - no-new-privileges:true
         ports:
             - "3000:3000"
         restart: unless-stopped

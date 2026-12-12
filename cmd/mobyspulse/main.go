@@ -3,80 +3,130 @@ package main
 
 import (
 	"context"
-	"github.com/gowizzard/mobyspulse/internal/middleware"
-	"github.com/gowizzard/mobyspulse/internal/request"
-	"github.com/gowizzard/mobyspulse/internal/router"
-	"github.com/gowizzard/mobyspulse/internal/write"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
-	"reflect"
 	"syscall"
 	"time"
+
+	"github.com/gowizzard/mobyspulse/internal/docker"
+	"github.com/gowizzard/mobyspulse/internal/middleware"
+	"github.com/gowizzard/mobyspulse/internal/router"
 )
 
-// init is to log the start of the service to the console. It also pings the docker unix socket to check if it is available.
-// If the ping fails, the service will exit with an error. If the ping is successful, the service will log the status to the console.
-func init() {
+const (
+	address            = ":3000"
+	healthcheckCommand = "healthcheck"
+	healthcheckURL     = "http://127.0.0.1:3000/healthz"
+	startupTimeout     = 5 * time.Second
+	shutdownTimeout    = 10 * time.Second
+	readHeaderTimeout  = 5 * time.Second
+	readTimeout        = 10 * time.Second
+	writeTimeout       = 30 * time.Second
+	idleTimeout        = 2 * time.Minute
+	maxHeaderBytes     = 1 << 16
+)
 
-	write.Logger.Info("Start the mobyspulse service.")
+// main starts the service, or runs the container health check if the first argument is "healthcheck".
+func main() {
 
-	middleware.Config.Username, middleware.Config.Ok = os.LookupEnv("BASIC_AUTH_USERNAME")
-	middleware.Config.Password, middleware.Config.Ok = os.LookupEnv("BASIC_AUTH_PASSWORD")
-	if middleware.Config.Ok {
-		write.Logger.Info("Basic auth is enabled.")
+	handler := slog.NewTextHandler(os.Stdout, nil)
+	logger := slog.New(handler)
+
+	var err error
+	if len(os.Args) > 1 && os.Args[1] == healthcheckCommand {
+		err = healthcheck()
+	} else {
+		err = serve(handler, logger)
 	}
 
-	status, err := request.Ping()
 	if err != nil {
-		write.Logger.Error("Ping the docker unix socket.", "err", err)
+		logger.Error("Stop the mobyspulse service.", "err", err)
 		os.Exit(1)
 	}
-
-	if !reflect.DeepEqual(status, http.StatusOK) {
-		write.Logger.Error("Ping the docker unix socket.", "status", status)
-		os.Exit(1)
-	}
-
-	write.Logger.Info("Ping the docker unix socket.", "status", status)
 
 }
 
-// main is to start the http server and listen for signals to shut down the service. If the service receives a signal, it will shutdown the http server.
-// If the shutdown is successful, the service will log the status to the console. If the shutdown fails, the service will log the error to the console.
-func main() {
+// serve pings the docker unix socket, starts the http server and shuts it down gracefully on SIGINT or SIGTERM.
+func serve(handler slog.Handler, logger *slog.Logger) error {
 
-	mux := http.NewServeMux()
-	router.Handler(mux)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	logger.Info("Start the mobyspulse service.")
+
+	credentials, err := middleware.CredentialsFromEnv()
+	if err != nil {
+		return err
+	}
+	if credentials != nil {
+		logger.Info("Basic auth is enabled.")
+	}
+
+	client := docker.New(docker.DefaultSocket)
+	defer client.Close()
+
+	pingCtx, cancel := context.WithTimeout(ctx, startupTimeout)
+	err = client.Ping(pingCtx)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("ping the docker unix socket: %w", err)
+	}
+	logger.Info("Ping the docker unix socket.", "status", http.StatusOK)
 
 	server := &http.Server{
-		Addr:    ":3000",
-		Handler: mux,
+		Addr:              address,
+		Handler:           router.Handler(client, credentials, logger),
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
+		ErrorLog:          slog.NewLogLogger(handler, slog.LevelError),
 	}
 
+	failed := make(chan error, 1)
 	go func() {
-		err := server.ListenAndServe()
-		if err != nil {
-			write.Logger.Error("Listen and serve the http requests.", "err", err)
-		}
+		failed <- server.ListenAndServe()
 	}()
 
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGKILL)
-
 	select {
-	case <-signals:
-
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-
-		request.Client.CloseIdleConnections()
-
-		err := server.Shutdown(ctx)
-		if err != nil {
-			write.Logger.Error("Shutdown the http server.", "err", err)
-		}
-
+	case err := <-failed:
+		return fmt.Errorf("listen and serve the http requests: %w", err)
+	case <-ctx.Done():
 	}
+
+	logger.Info("Shutdown the http server.")
+
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+	defer cancel()
+
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("shutdown the http server: %w", err)
+	}
+
+	return nil
+
+}
+
+// healthcheck requests the health endpoint of the running service, so that the image needs no extra tooling.
+func healthcheck() error {
+
+	client := &http.Client{Timeout: startupTimeout}
+
+	response, err := client.Get(healthcheckURL)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusNoContent {
+		return errors.New("health check returned " + response.Status)
+	}
+
+	return nil
 
 }

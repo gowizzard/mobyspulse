@@ -19,3 +19,11 @@ updates:
         - "gowizzard"
       commit-message:
         prefix: "ci(deps)"
+    - package-ecosystem: "docker"
+      directory: "/"
+      schedule:
+        interval: "daily"
+      reviewers:
+        - "gowizzard"
+      commit-message:
+        prefix: "ci(deps)"
