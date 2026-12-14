@@ -1,28 +1,32 @@
+# syntax=docker/dockerfile:1
+
 # Dockerfile for the Moby's Pulse application.
-# This file details the process for constructing a lightweight and efficient Docker image using a multi-stage build process.
-# The chosen base is Alpine Linux for its minimalistic size, while still providing necessary functionalities.
+# The binary is compiled statically in the build stage and copied into an empty image, so the production image
+# contains nothing but the application itself.
 
 ########################################################################################################################
 
-# This phase uses the Alpine-based Go image to compile the source code of the application.
-# By parameterizing the Go version, it becomes straightforward to maintain and modify in the future.
-ARG GO_VERSION=1.23
-FROM golang:${GO_VERSION}-alpine AS build
-RUN apk add --no-cache git make
-WORKDIR /tmp/src
+# This phase compiles the source code natively on the build platform and cross-compiles for the target platform.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
+ARG TARGETOS
+ARG TARGETARCH
+WORKDIR /src
+COPY go.mod ./
+RUN go mod download
 COPY . .
-RUN make build
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -tags timetzdata -ldflags="-s -w" -o /out/mobyspulse ./cmd/mobyspulse
 
 ########################################################################################################################
 
-# The final preparation phase for the production-ready image. The compiled binary is copied from the previous stage,
-# and the essential system packages are added and the correct timezone is set.
-FROM alpine:latest AS production
-RUN apk add --no-cache curl
-ENV TZ=Europe/Berlin
-WORKDIR /app
-COPY --from=build /tmp/src/mobyspulse .
+# The production image has no shell and no package manager. The process runs as an unprivileged user, the health
+# check is performed by the binary itself.
+FROM scratch AS production
+ENV TZ="Europe/Berlin"
+COPY --from=build /out/mobyspulse /app/mobyspulse
+USER 65532:65532
 EXPOSE 3000
-CMD ["/app/mobyspulse"]
+ENTRYPOINT ["/app/mobyspulse"]
 HEALTHCHECK --interval=30s --timeout=10s --retries=3 \
-    CMD curl --silent --unix-socket /var/run/docker.sock http://localhost/_ping || exit 1
+    CMD ["/app/mobyspulse", "healthcheck"]

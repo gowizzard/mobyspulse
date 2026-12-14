@@ -17,7 +17,7 @@ download:
 	@go mod download
 
 test:
-	@go test -v ./... -bench=.
+	@go test -race -v ./... -bench=.
 
 coverage:
 	go test ./... -coverprofile=coverage.out
@@ -30,8 +30,7 @@ run:
 	@go run ${APP_PATH}
 
 build:
-	go mod download
-	go build -o ${BINARY_NAME} ${APP_PATH}
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ${BINARY_NAME} ./cmd/${BINARY_NAME}
 
 development:
 	docker compose watch
